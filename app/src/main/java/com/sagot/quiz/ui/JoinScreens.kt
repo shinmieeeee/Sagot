@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Person
@@ -65,7 +66,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -158,7 +158,19 @@ fun ScanScreen(vm: AppViewModel) {
             if (granted) {
                 CameraPreview(
                     onCode = { raw ->
-                        if (!vm.onScanned(raw)) scanError = "That's not a Sagot quiz code. Scan the code on the host's screen."
+                        val normalized = if (raw.startsWith("http://") || raw.startsWith("https://")) {
+                            val u = Uri.parse(raw)
+                            val h = u.host.orEmpty()
+                            val p = if (u.port > 0) u.port else 8080
+                            val s = u.getQueryParameter("s").orEmpty()
+                            val q = u.getQueryParameter("q").orEmpty()
+                            "sagot://join?h=$h&p=$p&s=$s&q=${Uri.encode(q)}"
+                        } else {
+                            raw
+                        }
+                        if (!vm.onScanned(normalized)) {
+                            scanError = "That's not a Sagot quiz code. Scan the code on the host's screen."
+                        }
                     },
                     modifier = Modifier.fillMaxSize()
                 )
