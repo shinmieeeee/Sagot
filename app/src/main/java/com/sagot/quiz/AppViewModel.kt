@@ -101,7 +101,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun createSession(quizId: String): String? {
         val quiz = quizzes.firstOrNull { it.id == quizId } ?: return "missing"
         val address = NetUtil.localIpv4() ?: return "no_network"
-        val session = HostSession(quiz, "SG-" + Random.nextInt(1000, 10000))
+        val session = HostSession(getApplication(), quiz, "SG-" + Random.nextInt(1000, 10000))
         if (!session.start()) return "port"
         host = session
         hostAddress = address
@@ -136,10 +136,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             return false
         }
-        if (uri.scheme != "sagot" || uri.host != "join") return false
-        val h = uri.getQueryParameter("h") ?: return false
-        val p = uri.getQueryParameter("p")?.toIntOrNull() ?: return false
-        val s = uri.getQueryParameter("s") ?: return false
+        val h: String
+        val p: Int
+        val s: String
+        if (uri.scheme == "sagot" && uri.host == "join") {
+            h = uri.getQueryParameter("h") ?: return false
+            p = uri.getQueryParameter("p")?.toIntOrNull() ?: return false
+            s = uri.getQueryParameter("s") ?: return false
+        } else if (uri.scheme == "http" || uri.scheme == "https") {
+            h = uri.host ?: return false
+            p = if (uri.port > 0) uri.port else 8080
+            s = uri.getQueryParameter("s") ?: return false
+        } else {
+            return false
+        }
         if (screen != Screen.JoinScan) return true
         joinTarget = JoinTarget(h, p, s, uri.getQueryParameter("q") ?: "")
         joinError = null
