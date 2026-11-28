@@ -32,12 +32,3 @@ Live quiz platforms require stable internet access, which often fails or slows d
 ```[cite: 3, 4, 8, 9]
 
 ---
-
-### Step 4: Connect Android Studio to GitHub
-Once your repository is ready on GitHub, link your local Android Studio project to it:
-1. Open your **Sagot** project in **Android Studio**.
-2. In the top menu bar, go to **Git** (or **VCS**) > **GitHub** > **Share Project on GitHub** *(or if you already initialized Git locally, go to **Git > Manage Remotes**, click `+`, and paste your repository's `.git` URL from GitHub)*.
-3. Pull the `README.md` and `.gitignore` first (`Git > Pull`) so your local branch matches GitHub.
-4. Select your files, write a commit message (e.g., `"Initial Android project setup"`), and click **Commit and Push**.
-
-Let me know once you've created the repo or if you run into any merge/push issues in Android Studio!
