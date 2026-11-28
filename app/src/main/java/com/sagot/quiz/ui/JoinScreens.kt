@@ -1,457 +1,199 @@
-package com.sagot.quiz.ui
+package com.sagot.quiz
 
-import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
+import android.app.Application
 import android.net.Uri
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.OptIn
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ExperimentalGetImage
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ImageProxy
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.School
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material.icons.filled.WifiOff
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.google.mlkit.vision.barcode.BarcodeScanner
-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.common.InputImage
-import com.sagot.quiz.AppViewModel
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.sagot.quiz.data.Quiz
+import com.sagot.quiz.data.QuizRepository
+import com.sagot.quiz.net.HostService
+import com.sagot.quiz.net.HostSession
 import com.sagot.quiz.net.NetUtil
-import kotlinx.coroutines.delay
-import java.util.concurrent.Executors
+import com.sagot.quiz.net.PlayerClient
+import kotlinx.coroutines.launch
+import kotlin.random.Random
 
-// ====================================================================== scan QR (camera)
+sealed interface Screen {
+    data object Home : Screen
+    data object MyQuizzes : Screen
+    data class Editor(val quizId: String?) : Screen
+    data class NetworkSetup(val quizId: String) : Screen
+    data object HostFlow : Screen
+    data object JoinScan : Screen
+    data object Nickname : Screen
+    data object PlayerFlow : Screen
+}
 
-@Composable
-fun ScanScreen(vm: AppViewModel) {
-    val ctx = LocalContext.current
-    var granted by remember {
-        mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
-    }
-    var asked by remember { mutableStateOf(false) }
-    var onWifi by remember { mutableStateOf(NetUtil.isOnWifi(ctx)) }
-    var scanError by remember { mutableStateOf<String?>(null) }
-    var showManual by remember { mutableStateOf(false) }
+data class JoinTarget(val host: String, val port: Int, val session: String, val quiz: String)
 
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        granted = it
-        asked = true
-    }
-    LaunchedEffect(Unit) {
-        if (!granted) launcher.launch(Manifest.permission.CAMERA)
-    }
-    LaunchedEffect(Unit) {
-        while (true) {
-            onWifi = NetUtil.isOnWifi(ctx)
-            delay(2000)
-        }
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val repo = QuizRepository(app)
+    private val prefs = app.getSharedPreferences("sagot_prefs", 0)
+
+    var screen by mutableStateOf<Screen>(Screen.Home)
+        private set
+    var quizzes by mutableStateOf(repo.load())
+        private set
+
+    // hosting
+    var host by mutableStateOf<HostSession?>(null)
+        private set
+    var hostAddress by mutableStateOf("")
+        private set
+
+    // joining
+    val player = PlayerClient(app)
+    var joinTarget by mutableStateOf<JoinTarget?>(null)
+        private set
+    var joining by mutableStateOf(false)
+        private set
+    var joinError by mutableStateOf<String?>(null)
+        private set
+    var nickname by mutableStateOf(prefs.getString("nick", "") ?: "")
+
+    var confirmExit by mutableStateOf(false)
+
+    // ------------------------------------------------------------------ navigation
+
+    fun go(s: Screen) {
+        screen = s
     }
 
-    fun openSettings(action: String, withPackage: Boolean = false) {
-        try {
-            val i = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (withPackage) i.data = Uri.fromParts("package", ctx.packageName, null)
-            ctx.startActivity(i)
-        } catch (_: Exception) {
-        }
-    }
-
-    LightScreen(
-        title = "Join a quiz",
-        onBack = { vm.back() },
-        bottom = {
-            BigButton("Enter address manually", onClick = { showManual = true }, style = BtnStyle.Soft, icon = Icons.Filled.Edit)
-        }
-    ) {
-        // Wi-Fi status
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                .background(if (onWifi) C.Mint else C.Cream).padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                if (onWifi) Icons.Filled.Wifi else Icons.Filled.WifiOff,
-                null,
-                tint = if (onWifi) C.GreenDark else Color(0xFF5C3B00)
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                if (onWifi) "Connected to Wi-Fi" else "Not on Wi-Fi. Join the host's hotspot or classroom Wi-Fi first.",
-                color = if (onWifi) C.GreenDark else Color(0xFF5C3B00),
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                modifier = Modifier.weight(1f)
-            )
-            if (!onWifi) {
-                TextButton(onClick = { openSettings(Settings.ACTION_WIFI_SETTINGS) }) { Text("Wi-Fi settings") }
+    fun back() {
+        when (screen) {
+            Screen.Home -> Unit
+            Screen.MyQuizzes -> screen = Screen.Home
+            is Screen.Editor -> screen = Screen.MyQuizzes
+            is Screen.NetworkSetup -> screen = Screen.MyQuizzes
+            Screen.JoinScan -> screen = Screen.Home
+            Screen.Nickname -> screen = Screen.JoinScan
+            Screen.HostFlow -> {
+                if (host?.ui?.value?.phase == HostSession.Phase.FINISHED) endHost() else confirmExit = true
+            }
+            Screen.PlayerFlow -> {
+                val p = player.state.value.phase
+                if (p == PlayerClient.Phase.FINAL || p == PlayerClient.Phase.ENDED) leavePlayer() else confirmExit = true
             }
         }
-        Spacer(Modifier.height(14.dp))
+    }
 
-        // Camera viewfinder
-        Box(
-            Modifier.fillMaxWidth().height(340.dp).clip(RoundedCornerShape(28.dp)).background(C.Navy),
-            contentAlignment = Alignment.Center
-        ) {
-            if (granted) {
-                CameraPreview(
-                    onCode = { raw ->
-                        val normalized = if (raw.startsWith("http://") || raw.startsWith("https://")) {
-                            val u = Uri.parse(raw)
-                            val h = u.host.orEmpty()
-                            val p = if (u.port > 0) u.port else 8080
-                            val s = u.getQueryParameter("s").orEmpty()
-                            val q = u.getQueryParameter("q").orEmpty()
-                            "sagot://join?h=$h&p=$p&s=$s&q=${Uri.encode(q)}"
-                        } else {
-                            raw
-                        }
-                        if (!vm.onScanned(normalized)) {
-                            scanError = "That's not a Sagot quiz code. Scan the code on the host's screen."
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-                ScanOverlay()
-            } else {
-                Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("📷", fontSize = 44.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Text("Camera permission needed", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Sagot uses the camera only to scan the host's QR code.",
-                        color = Color(0xFFBFD3F5),
-                        textAlign = TextAlign.Center,
-                        fontSize = 14.sp
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    BigButton("Allow camera", onClick = { launcher.launch(Manifest.permission.CAMERA) }, style = BtnStyle.White, height = 44.dp)
-                    if (asked) {
-                        Spacer(Modifier.height(8.dp))
-                        BigButton(
-                            "Open app settings",
-                            onClick = { openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, withPackage = true) },
-                            style = BtnStyle.Soft,
-                            height = 44.dp
-                        )
-                    }
-                }
-            }
+    // ------------------------------------------------------------------ quizzes
+
+    fun saveQuiz(quiz: Quiz) {
+        val list = quizzes.toMutableList()
+        val i = list.indexOfFirst { it.id == quiz.id }
+        if (i >= 0) list[i] = quiz else list.add(quiz)
+        quizzes = list
+        repo.save(list)
+    }
+
+    fun deleteQuiz(id: String) {
+        quizzes = quizzes.filterNot { it.id == id }
+        repo.save(quizzes)
+    }
+
+    // ------------------------------------------------------------------ hosting
+
+    /** Returns null on success or an error code ("no_network", "port"). */
+    fun createSession(quizId: String): String? {
+        val quiz = quizzes.firstOrNull { it.id == quizId } ?: return "missing"
+        val address = NetUtil.localIpv4() ?: return "no_network"
+        val session = HostSession(getApplication(), quiz, "SG-" + Random.nextInt(1000, 10000))
+        if (!session.start()) return "port"
+        host = session
+        hostAddress = address
+        HostService.start(getApplication())
+        screen = Screen.HostFlow
+        return null
+    }
+
+    fun cancelHost() {
+        host?.cancel()
+        finishHostCleanup()
+    }
+
+    fun endHost() {
+        host?.stop()
+        finishHostCleanup()
+    }
+
+    private fun finishHostCleanup() {
+        host = null
+        HostService.stop(getApplication())
+        confirmExit = false
+        screen = Screen.Home
+    }
+
+    // ------------------------------------------------------------------ joining
+
+    /** Handles a scanned QR payload. Returns false if it is not a Sagot code. */
+    fun onScanned(raw: String): Boolean {
+        val uri = try {
+            Uri.parse(raw)
+        } catch (e: Exception) {
+            return false
         }
-        Spacer(Modifier.height(12.dp))
-        if (scanError != null) {
-            Text(
-                scanError!!,
-                color = C.Red,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
+        val h: String
+        val p: Int
+        val s: String
+        if (uri.scheme == "sagot" && uri.host == "join") {
+            h = uri.getQueryParameter("h") ?: return false
+            p = uri.getQueryParameter("p")?.toIntOrNull() ?: return false
+            s = uri.getQueryParameter("s") ?: return false
+        } else if (uri.scheme == "http" || uri.scheme == "https") {
+            h = uri.host ?: return false
+            p = if (uri.port > 0) uri.port else 8080
+            s = uri.getQueryParameter("s") ?: return false
         } else {
-            Text(
-                "Point the camera at the QR code on the host's screen.",
-                color = C.Muted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
+            return false
+        }
+        if (screen != Screen.JoinScan) return true
+        joinTarget = JoinTarget(h, p, s, uri.getQueryParameter("q") ?: "")
+        joinError = null
+        screen = Screen.Nickname
+        return true
+    }
+
+    /** Manual fallback when the camera is unavailable. [address] is "ip" or "ip:port". */
+    fun manualTarget(address: String, session: String): Boolean {
+        val parts = address.trim().split(":")
+        val ip = parts[0].trim()
+        val port = if (parts.size > 1) parts[1].trim().toIntOrNull() else 8080
+        val code = session.trim().uppercase()
+        if (ip.isEmpty() || port == null || code.isEmpty()) return false
+        joinTarget = JoinTarget(ip, port, code, "")
+        joinError = null
+        screen = Screen.Nickname
+        return true
+    }
+
+    fun join(nick: String) {
+        val t = joinTarget ?: return
+        val n = nick.trim()
+        if (n.isEmpty() || joining) return
+        nickname = n
+        prefs.edit().putString("nick", n).apply()
+        joining = true
+        joinError = null
+        viewModelScope.launch {
+            val err = player.join(t.host, t.port, t.session, n)
+            joining = false
+            if (err == null) screen = Screen.PlayerFlow else joinError = err
         }
     }
 
-    if (showManual) {
-        ManualJoinDialog(
-            onDismiss = { showManual = false },
-            onJoin = { addr, code ->
-                if (vm.manualTarget(addr, code)) showManual = false
-            }
-        )
-    }
-}
-
-@Composable
-private fun ManualJoinDialog(onDismiss: () -> Unit, onJoin: (String, String) -> Unit) {
-    var addr by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Enter host details", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Shown under the QR code on the host's screen.", color = C.Muted, fontSize = 14.sp)
-                OutlinedTextField(
-                    value = addr,
-                    onValueChange = { addr = it.trim() },
-                    label = { Text("Address, e.g. 192.168.43.1:8080") },
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it.uppercase().take(10) },
-                    label = { Text("Session, e.g. SG-4821") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters)
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onJoin(addr, code) }, enabled = addr.isNotBlank() && code.isNotBlank()) {
-                Text("Continue", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
-}
-
-/** Corner brackets + a sweeping scan line over the viewfinder. */
-@Composable
-private fun ScanOverlay() {
-    val t = rememberInfiniteTransition(label = "scan")
-    val y by t.animateFloat(
-        initialValue = 0.2f,
-        targetValue = 0.8f,
-        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Reverse),
-        label = "line"
-    )
-    Canvas(Modifier.fillMaxSize()) {
-        val inset = size.width * 0.18f
-        val len = size.width * 0.14f
-        val stroke = Stroke(width = 8f, cap = StrokeCap.Round)
-        val l = inset
-        val r = size.width - inset
-        val top = size.height * 0.18f
-        val bot = size.height * 0.82f
-        val c = Color.White
-        // top-left
-        drawLine(c, Offset(l, top), Offset(l + len, top), stroke.width, stroke.cap)
-        drawLine(c, Offset(l, top), Offset(l, top + len), stroke.width, stroke.cap)
-        // top-right
-        drawLine(c, Offset(r, top), Offset(r - len, top), stroke.width, stroke.cap)
-        drawLine(c, Offset(r, top), Offset(r, top + len), stroke.width, stroke.cap)
-        // bottom-left
-        drawLine(c, Offset(l, bot), Offset(l + len, bot), stroke.width, stroke.cap)
-        drawLine(c, Offset(l, bot), Offset(l, bot - len), stroke.width, stroke.cap)
-        // bottom-right
-        drawLine(c, Offset(r, bot), Offset(r - len, bot), stroke.width, stroke.cap)
-        drawLine(c, Offset(r, bot), Offset(r, bot - len), stroke.width, stroke.cap)
-        // scan line
-        val ly = top + (bot - top) * ((y - 0.2f) / 0.6f)
-        drawLine(Color(0xFFFFB400), Offset(l + 12f, ly), Offset(r - 12f, ly), 4f, StrokeCap.Round)
-    }
-}
-
-@Composable
-private fun CameraPreview(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
-    val owner = LocalLifecycleOwner.current
-    val executor = remember { Executors.newSingleThreadExecutor() }
-    val scanner = remember {
-        BarcodeScanning.getClient(
-            BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
-        )
-    }
-    val providerHolder = remember { arrayOfNulls<ProcessCameraProvider>(1) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            providerHolder[0]?.unbindAll()
-            executor.shutdown()
-            scanner.close()
-        }
+    fun leavePlayer(goTo: Screen = Screen.Home) {
+        player.leave()
+        confirmExit = false
+        screen = goTo
     }
 
-    AndroidView(
-        modifier = modifier,
-        factory = { c ->
-            val previewView = PreviewView(c).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
-            val future = ProcessCameraProvider.getInstance(c)
-            future.addListener({
-                val provider = future.get()
-                providerHolder[0] = provider
-                val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
-                val analysis = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-                analysis.setAnalyzer(executor) { proxy -> analyze(proxy, scanner, onCode) }
-                try {
-                    provider.unbindAll()
-                    provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-                } catch (_: Exception) {
-                }
-            }, ContextCompat.getMainExecutor(c))
-            previewView
-        }
-    )
-}
-
-@OptIn(ExperimentalGetImage::class)
-private fun analyze(proxy: ImageProxy, scanner: BarcodeScanner, onCode: (String) -> Unit) {
-    val media = proxy.image
-    if (media == null) {
-        proxy.close()
-        return
-    }
-    val image = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
-    scanner.process(image)
-        .addOnSuccessListener { codes ->
-            codes.firstNotNullOfOrNull { it.rawValue }?.let(onCode)
-        }
-        .addOnCompleteListener { proxy.close() }
-}
-
-// ====================================================================== nickname
-
-@Composable
-fun NicknameScreen(vm: AppViewModel) {
-    val target = vm.joinTarget ?: return
-    var nick by remember { mutableStateOf(vm.nickname) }
-
-    val errorText = when (vm.joinError) {
-        null -> null
-        "taken" -> "That nickname is already in use. Pick another one."
-        "full" -> "This quiz is full (20 players)."
-        "started" -> "This quiz already started. New players can't join now."
-        "session" -> "That session isn't running on this host anymore. Scan the latest code."
-        "nick" -> "Please enter a nickname."
-        else -> "Couldn't reach the host. Check you're on the host's Wi-Fi or hotspot, then try again."
-    }
-
-    LightScreen(
-        title = "",
-        onBack = { vm.back() },
-        bottom = {
-            BigButton(
-                if (vm.joining) "Connecting…" else "Join quiz",
-                onClick = { vm.join(nick) },
-                enabled = nick.isNotBlank() && !vm.joining
-            )
-        }
-    ) {
-        Text("Almost in.", fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = C.Ink)
-        Text("You are joining a session on the host's network.", color = C.Muted, fontSize = 15.sp)
-        Spacer(Modifier.height(16.dp))
-
-        AppCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).clip(CircleShape).background(C.LightBlue), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.School, null, tint = C.Ink)
-                }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text("QUIZ", color = C.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        target.quiz.ifBlank { "Session ${target.session}" },
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        color = C.Ink
-                    )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            DetailRow("Host address", "${target.host} : ${target.port}")
-            Spacer(Modifier.height(8.dp))
-            DetailRow("Session", target.session)
-        }
-
-        Spacer(Modifier.height(18.dp))
-        Text("Your nickname", color = C.Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        OutlinedTextField(
-            value = nick,
-            onValueChange = { nick = it.take(16) },
-            singleLine = true,
-            isError = errorText != null,
-            leadingIcon = { Icon(Icons.Filled.Person, null) },
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("e.g. Ayesha") }
-        )
-        if (errorText != null) {
-            Spacer(Modifier.height(6.dp))
-            Text(errorText, color = C.Red, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        } else {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Your nickname saves your spot and score if your signal drops.",
-                color = C.Muted,
-                fontSize = 13.sp
-            )
-        }
-        if (vm.joining) {
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp)
-                Spacer(Modifier.width(10.dp))
-                Text("Connecting to the host…", color = C.Muted)
-            }
-        }
-    }
-}
-
-@Composable
-private fun DetailRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth()) {
-        Text(label, color = C.Muted, modifier = Modifier.weight(1f))
-        Text(value, fontWeight = FontWeight.Bold, color = C.Ink)
+    override fun onCleared() {
+        host?.stop()
+        player.leave()
+        super.onCleared()
     }
 }
