@@ -1,7 +1,7 @@
 # Sagot — offline live quiz app (Kotlin + Jetpack Compose)
 
 Host a quiz from your phone, players join by scanning a QR code with their camera.
-Everything runs over local Wi-Fi/hotspot. No internet, no backend.
+Everything runs over local Wi-Fi/hotspot. No internet and no backend.
 
 ## Open & run
 1. Open this folder in **Android Studio** (Koala or newer). Let Gradle sync (it downloads Gradle 8.7 on first sync).
