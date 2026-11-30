@@ -20,6 +20,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -68,6 +69,17 @@ class HostSession(
     private val logoPngBytes: ByteArray by lazy {
         try {
             val bmp = BitmapFactory.decodeResource(context.resources, R.drawable.sagot_logo)
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            out.toByteArray()
+        } catch (_: Exception) {
+            ByteArray(0)
+        }
+    }
+
+    private val trophyPngBytes: ByteArray by lazy {
+        try {
+            val bmp = BitmapFactory.decodeResource(context.resources, R.drawable.sagot_trophy)
             val out = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
             out.toByteArray()
@@ -126,7 +138,7 @@ class HostSession(
     private var timerJob: Job? = null
 
     fun qrPayload(address: String): String =
-        "http://$address:$port/?s=$sessionId"
+        "http://$address:$port/?s=$sessionId&q=${Uri.encode(quiz.title)}"
 
     fun start(): Boolean {
         for (candidate in PORTS) {
@@ -211,6 +223,21 @@ class HostSession(
                 return
             }
 
+            if (path.startsWith("/trophy.png")) {
+                writeHttpBytes(s, 200, "image/png", trophyPngBytes)
+                return
+            }
+
+            if (path.startsWith("/sagot.apk")) {
+                val apkFile = File(context.applicationInfo.sourceDir)
+                if (apkFile.exists()) {
+                    writeHttpFile(s, "application/vnd.android.package-archive", "sagot.apk", apkFile)
+                } else {
+                    writeHttp(s, 404, "text/plain", "APK not found")
+                }
+                return
+            }
+
             val query = path.substringAfter("?", "")
             val params = query.split("&").mapNotNull {
                 val kv = it.split("=", limit = 2)
@@ -247,7 +274,8 @@ class HostSession(
                         val skipBytes = ByteArray(contentLength.coerceIn(0, 16_384))
                         rawIn.read(skipBytes)
                     }
-                    writeHttp(s, 200, "text/html; charset=utf-8", WEB_HTML)
+                    val html = WEB_HTML.replace("__QUIZ_TITLE__", escapeHtml(quiz.title))
+                    writeHttp(s, 200, "text/html; charset=utf-8", html)
                 }
             }
         } finally {
@@ -278,9 +306,11 @@ class HostSession(
                 existing.conn = null
                 existing.isWeb = true
                 existing.lastSeenMs = SystemClock.elapsedRealtime()
-                existing.rejoined = true
+                if (phase != Phase.LOBBY) {
+                    existing.rejoined = true
+                }
                 p = existing
-                rejoin = true
+                rejoin = phase != Phase.LOBBY
             } else {
                 if (phase != Phase.LOBBY) return obj("error", "code" to "started")
                 if (players.size >= MAX_PLAYERS) return obj("error", "code" to "full")
@@ -361,7 +391,7 @@ class HostSession(
     }
 
     private fun writeHttpBytes(s: Socket, code: Int, contentType: String, bytes: ByteArray) {
-        val statusText = if (code == 204) "No Content" else "OK"
+        val statusText = if (code == 204) "No Content" else if (code == 404) "Not Found" else "OK"
         val header = "HTTP/1.1 $code $statusText\r\n" +
                 "Content-Type: $contentType\r\n" +
                 "Content-Length: ${bytes.size}\r\n" +
@@ -370,6 +400,21 @@ class HostSession(
         val out = s.getOutputStream()
         out.write(header.toByteArray(StandardCharsets.US_ASCII))
         if (bytes.isNotEmpty()) out.write(bytes)
+        out.flush()
+    }
+
+    private fun writeHttpFile(s: Socket, contentType: String, filename: String, file: File) {
+        val header = "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: $contentType\r\n" +
+                "Content-Disposition: attachment; filename=\"$filename\"\r\n" +
+                "Content-Length: ${file.length()}\r\n" +
+                "Cache-Control: no-store\r\n" +
+                "Connection: close\r\n\r\n"
+        val out = s.getOutputStream()
+        out.write(header.toByteArray(StandardCharsets.US_ASCII))
+        file.inputStream().use { input ->
+            input.copyTo(out, bufferSize = 16_384)
+        }
         out.flush()
     }
 
@@ -434,9 +479,11 @@ class HostSession(
                 existing.conn?.close()
                 existing.conn = conn
                 existing.isWeb = false
-                existing.rejoined = true
+                if (phase != Phase.LOBBY) {
+                    existing.rejoined = true
+                }
                 p = existing
-                rejoin = true
+                rejoin = phase != Phase.LOBBY
             } else {
                 if (phase != Phase.LOBBY) {
                     conn.send(obj("error", "code" to "started"))
@@ -499,6 +546,9 @@ class HostSession(
             if (qIndex + 1 >= quiz.questions.size) {
                 finishLocked()
                 return
+            }
+            if (qIndex == -1) {
+                players.values.forEach { it.rejoined = false }
             }
             qIndex++
             phase = Phase.QUESTION
@@ -650,6 +700,7 @@ class HostSession(
         "closed",
         "index" to qIndex,
         "total" to quiz.questions.size,
+        "choices" to JSONArray(quiz.questions[qIndex].choices),
         "correctIndex" to quiz.questions[qIndex].correct,
         "choice" to p.choice,
         "timedOut" to (p.choice < 0),
@@ -667,6 +718,8 @@ class HostSession(
             .forEach { top.put(JSONObject().put("nick", it.nick).put("score", it.score)) }
         return obj(
             "final",
+            "quiz" to quiz.title,
+            "nick" to p.nick,
             "place" to ranking.indexOf(p) + 1,
             "players" to players.size,
             "score" to p.score,
@@ -722,6 +775,13 @@ class HostSession(
         return "\"" + v.replace("\"", "\"\"") + "\""
     }
 
+    private fun escapeHtml(s: String): String =
+        s.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;")
+
     private fun obj(t: String, vararg pairs: Pair<String, Any?>): JSONObject {
         val o = JSONObject().put("t", t)
         pairs.forEach { (k, v) -> o.put(k, v) }
@@ -745,7 +805,7 @@ class HostSession(
     --ink: #102042;
     --muted: #5C6F91;
     --navy: #162C5B;
-    --navy-deep: #0F2147;
+    --navy-deep: #20376A;
     --blue: #2563EB;
     --light-blue: #E6EEF9;
     --yellow: #FFB400;
@@ -765,7 +825,7 @@ class HostSession(
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 700; background: var(--mint); color: var(--green-dark); }
   .chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
   .chip.dark-chip { background: rgba(255,255,255,0.14); color: #FFFFFF; }
-  .logo-img { width: 126px; height: auto; display: inline-block; mix-blend-mode: multiply; margin: -10px 0 -8px; }
+  .logo-img { width: 126px; height: auto; display: block; mix-blend-mode: multiply; margin: 0 auto 6px; }
   h1 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: -0.5px; line-height: 1.15; }
   h2 { margin: 0; font-size: 21px; font-weight: 800; line-height: 1.25; }
   .sub { color: var(--muted); font-size: 14px; line-height: 1.4; }
@@ -800,246 +860,428 @@ class HostSession(
   .b1 { background: #2563EB; }
   .b2 { background: #D97706; }
   .b3 { background: #16A34A; }
-
-  /* Reveal & Podium */
-  .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
-  .stat-box { background: var(--light-blue); border-radius: 16px; padding: 12px; text-align: center; }
-  .stat-val { font-size: 22px; font-weight: 800; color: var(--navy); }
-  .stat-lbl { font-size: 12px; color: var(--muted); font-weight: 600; }
-  .podium-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
-  .podium-row:last-child { border-bottom: none; }
 </style>
 </head>
 <body>
 <div class="wrap" id="app">
-  <div style="text-align:center">
-    <div><img class="logo-img" src="/logo.png" alt="Sagot"></div>
-    <h1>Almost in.</h1>
-    <div class="sub" style="margin-top:4px">You are joining a session on the host's network.</div>
+  <div style="padding-top:4px;text-align:center">
+    <div style="text-align:left;font-size:22px;font-weight:700;color:#1A1E36;margin-bottom:4px">&#8592;</div>
+    <img class="logo-img" src="/logo.png" alt="Sagot">
+    <h1 style="font-size:32px;font-weight:800;color:#1A1E36">Almost in.</h1>
+    <div class="sub" style="margin-top:6px;font-size:15px">You are joining a session on the host's network.</div>
   </div>
 
-  <div class="card" style="margin-top:14px">
-    <div style="display:flex;align-items:center;gap:12px;margin-bottom:8px">
-      <div style="width:42px;height:42px;border-radius:50%;background:var(--light-blue);display:flex;align-items:center;justify-content:center;font-size:20px">&#127891;</div>
+  <div class="card" style="margin-top:20px;border-radius:20px;padding:16px 18px">
+    <div style="display:flex;align-items:center;gap:14px;margin-bottom:12px">
+      <div style="width:44px;height:44px;border-radius:50%;background:#E6EEF9;display:flex;align-items:center;justify-content:center;font-size:20px">&#127891;</div>
       <div>
-        <div style="font-size:11px;font-weight:800;color:var(--muted);letter-spacing:0.5px">QUIZ</div>
-        <div id="quizTitle" style="font-size:17px;font-weight:800;color:var(--ink)">Sagot Live Quiz</div>
+        <div style="font-size:11px;font-weight:800;color:#5C6F91;letter-spacing:0.6px">QUIZ</div>
+        <div id="quizTitle" style="font-size:17px;font-weight:800;color:#1A1E36;margin-top:2px">__QUIZ_TITLE__</div>
       </div>
     </div>
-    <div class="detail-row"><span>Host</span><span id="hostAddr">-</span></div>
+    <div class="detail-row"><span>Host address</span><span id="hostAddr">-</span></div>
     <div class="detail-row"><span>Session</span><span id="sessCode">-</span></div>
   </div>
 
-  <div class="input-wrap">
-    <label class="label" for="nickInp">Your nickname</label>
-    <input id="nickInp" maxlength="16" placeholder="e.g. Ayesha" autocomplete="off">
+  <div class="input-wrap" style="margin-top:18px">
+    <label class="label" for="nickInp" style="color:#1A1E36;font-size:14px">Your nickname</label>
+    <div style="position:relative;display:flex;align-items:center">
+      <span style="position:absolute;left:16px;font-size:16px;color:#334155">&#128100;</span>
+      <input id="nickInp" maxlength="16" placeholder="e.g. Ayesha" autocomplete="off" style="padding-left:42px;border-radius:14px;border:1.5px solid #94A3B8">
+    </div>
     <div id="errBox" class="err"></div>
-    <div id="hintBox" class="sub" style="font-size:13px;margin-top:6px">Your nickname saves your spot and score if your signal drops.</div>
+    <div id="hintBox" class="sub" style="font-size:13px;margin-top:8px">Your nickname saves your spot and score if your signal drops.</div>
   </div>
 
-  <button id="joinBtn" class="btn" type="button" onclick="join()">Join quiz</button>
+  <button id="joinBtn" class="btn" type="button" onclick="join()" style="margin-top:auto;background:#3366A8;border-radius:14px;height:52px">Join quiz</button>
 </div>
 
 <script>
 var params = new URLSearchParams(location.search);
-var session = params.get('s') || '';
-var nick = localStorage.getItem('sagot_nick_' + session) || '';
-var token = localStorage.getItem('sagot_tok_' + session) || '';
+var session = params.get('s') || localStorage.getItem('sagot_last_session') || '';
+var nick = session ? (localStorage.getItem('sagot_nick_' + session) || '') : '';
+var token = session ? (localStorage.getItem('sagot_tok_' + session) || '') : '';
 var lastKey = '';
+var currentQuizTitle = document.getElementById('quizTitle').textContent || 'Sagot Live Quiz';
 
-document.getElementById('hostAddr').textContent = location.host;
+document.getElementById('hostAddr').textContent = location.host.replace(':', ' : ');
 document.getElementById('sessCode').textContent = session || 'Live';
 var inp = document.getElementById('nickInp');
 if (inp && nick) inp.value = nick;
 
-function showErr(msg) {
-  var box = document.getElementById('errBox');
-  var hint = document.getElementById('hintBox');
-  if (box) box.textContent = msg || '';
-  if (hint) hint.style.display = msg ? 'none' : 'block';
+function setDark(on) {
+  document.body.classList.toggle('dark', !!on);
+}
+
+function showError(code) {
+  var map = {
+    session: 'Invalid session code. Re-scan the QR code on the host screen.',
+    nick: 'Enter a nickname to join.',
+    taken: 'That nickname is already active in this game.',
+    started: 'This quiz has already started.',
+    full: 'This quiz room is full.'
+  };
+  var el = document.getElementById('errBox');
+  if (el) el.textContent = map[code] || 'Could not join. Please try again.';
+}
+
+function showJoiningScreen(playerName) {
+  var app = document.getElementById('app');
+  if (!app) return;
+  setDark(false);
+  var formattedHost = location.host.replace(':', ' : ');
+  app.innerHTML =
+    '<div style="padding-top:4px;text-align:center">' +
+      '<div style="text-align:left;font-size:20px;font-weight:700;color:#1A1E36;margin-bottom:4px">&#8249;</div>' +
+      '<img class="logo-img" src="/logo.png" alt="Sagot">' +
+      '<h1 style="font-size:30px;font-weight:800;color:#1A1E36">Joining the quiz...</h1>' +
+      '<div class="sub" style="margin-top:6px;font-size:14px">Connecting to the host. Keep this screen open while we save your place.</div>' +
+    '</div>' +
+
+    '<div class="card" style="margin-top:18px;border-radius:18px;padding:14px 16px;display:flex;align-items:center;gap:14px">' +
+      '<div style="width:42px;height:42px;border-radius:50%;background:#E6EEF9;display:flex;align-items:center;justify-content:center;font-size:19px">&#128246;</div>' +
+      '<div>' +
+        '<div style="font-size:11px;font-weight:800;color:#1A1E36;letter-spacing:0.6px">QUIZ</div>' +
+        '<div style="font-size:16px;font-weight:800;color:#1A1E36;margin-top:2px">' + currentQuizTitle + '</div>' +
+      '</div>' +
+    '</div>' +
+
+    '<div class="card" style="margin-top:12px;border-radius:18px;padding:14px 16px">' +
+      '<div class="detail-row" style="padding-bottom:10px;border-bottom:1px solid #EEF2F6"><span>Host address</span><span>' + formattedHost + '</span></div>' +
+      '<div class="detail-row" style="padding-top:10px"><span>Session</span><span>' + (session || 'Live') + '</span></div>' +
+    '</div>' +
+
+    '<div style="width:100%;height:7px;border-radius:999px;background:#DCE6F5;overflow:hidden;margin:20px 0 18px">' +
+      '<div style="width:38%;height:100%;background:#3366A8;border-radius:999px"></div>' +
+    '</div>' +
+
+    '<div>' +
+      '<div style="font-size:16px;font-weight:800;color:#1A1E36">Joining as ' + playerName + '</div>' +
+      '<div class="sub" style="font-size:13px;margin-top:4px">This usually takes a few seconds. Your phone must stay on the host\u2019s Wi-Fi.</div>' +
+    '</div>' +
+
+    '<button disabled class="btn" style="margin-top:auto;background:#DCE8F5;color:#5C6F91;opacity:1;border-radius:14px;height:52px">Connecting...</button>';
 }
 
 function join() {
-  var inp = document.getElementById('nickInp');
-  var btn = document.getElementById('joinBtn');
-  var val = (inp ? inp.value : nick).trim();
-  if (!val) { showErr('Please enter a nickname.'); return; }
-  showErr('');
-  if (btn) { btn.disabled = true; btn.textContent = 'Connecting\u2026'; }
+  var input = document.getElementById('nickInp');
+  var val = (input ? input.value : nick).trim();
+  if (!val) {
+    showError('nick');
+    return;
+  }
+  showJoiningScreen(val);
 
-  var url = '/api/join?s=' + encodeURIComponent(session) +
-            '&nick=' + encodeURIComponent(val) +
-            '&token=' + encodeURIComponent(token);
-
-  fetch(url)
+  fetch('/api/join?s=' + encodeURIComponent(session) + '&nick=' + encodeURIComponent(val) + '&token=' + encodeURIComponent(token))
     .then(function(r) { return r.json(); })
-    .then(function(res) {
-      if (btn) { btn.disabled = false; btn.textContent = 'Join quiz'; }
-      if (res.t === 'error') {
-        var map = {
-          session: "That session isn't running on this host anymore. Scan the latest code.",
-          nick: 'Please enter a nickname.',
-          taken: 'That nickname is already in use. Pick another one.',
-          started: "This quiz already started. New players can't join now.",
-          full: 'This quiz is full (20 players).'
-        };
-        showErr(map[res.code] || "Couldn't reach the host. Check your Wi-Fi or hotspot.");
-      } else {
-        nick = res.nick;
-        token = res.token;
-        localStorage.setItem('sagot_nick_' + session, nick);
-        localStorage.setItem('sagot_tok_' + session, token);
-        poll();
+    .then(function(d) {
+      if (d.t === 'error') {
+        localStorage.removeItem('sagot_nick_' + session);
+        localStorage.removeItem('sagot_tok_' + session);
+        localStorage.removeItem('sagot_last_session');
+        location.href = location.pathname;
+        return;
       }
+      nick = d.nick;
+      token = d.token;
+      if (d.session) {
+        session = d.session;
+        localStorage.setItem('sagot_last_session', session);
+        if (history && history.replaceState) {
+          history.replaceState(null, '', '/?s=' + encodeURIComponent(session));
+        }
+      }
+      if (d.quiz) currentQuizTitle = d.quiz;
+      localStorage.setItem('sagot_nick_' + session, nick);
+      localStorage.setItem('sagot_tok_' + session, token);
+      poll();
     })
     .catch(function() {
-      if (btn) { btn.disabled = false; btn.textContent = 'Join quiz'; }
-      showErr("Couldn't reach the host. Check you're on the host's Wi-Fi or hotspot.");
+      location.reload();
     });
 }
 
-function answer(q, choice) {
-  var url = '/api/answer?nick=' + encodeURIComponent(nick) +
-            '&token=' + encodeURIComponent(token) +
-            '&q=' + q + '&choice=' + choice;
-  fetch(url).then(function(r) { return r.json(); }).then(renderState).catch(function() {});
+function sendAnswer(qIdx, choiceIdx) {
+  fetch('/api/answer?nick=' + encodeURIComponent(nick) + '&token=' + encodeURIComponent(token) + '&q=' + qIdx + '&choice=' + choiceIdx)
+    .then(function(r) { return r.json(); })
+    .then(function(s) { render(s); })
+    .catch(function() {});
 }
 
-function setDark(on) {
-  document.body.className = on ? 'dark' : '';
+function ordinal(n) {
+  var mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return n + 'th';
+  switch (n % 10) {
+    case 1: return n + 'st';
+    case 2: return n + 'nd';
+    case 3: return n + 'rd';
+    default: return n + 'th';
+  }
 }
 
-function renderState(s) {
+function openAppModal(title, desc) {
+  var m = document.getElementById('appModal');
+  var t = document.getElementById('modalTitle');
+  var d = document.getElementById('modalDesc');
+  if (t && title) t.textContent = title;
+  if (d && desc) d.textContent = desc;
+  if (m) m.style.display = 'flex';
+}
+
+function closeAppModal() {
+  var m = document.getElementById('appModal');
+  if (m) m.style.display = 'none';
+}
+
+function backToHome() {
+  localStorage.removeItem('sagot_nick_' + session);
+  localStorage.removeItem('sagot_tok_' + session);
+  localStorage.removeItem('sagot_last_session');
+  location.href = location.pathname;
+}
+
+function render(s) {
   var app = document.getElementById('app');
+  if (!app || !s) return;
+
   if (s.t === 'lobby_info') {
-    setDark(false);
-    var titleEl = document.getElementById('quizTitle');
-    if (titleEl && s.quiz) titleEl.textContent = s.quiz;
+    if (s.quiz) {
+      currentQuizTitle = s.quiz;
+      var qt = document.getElementById('quizTitle');
+      if (qt) qt.textContent = s.quiz;
+    }
+    if (s.session && !session) {
+      session = s.session;
+      var sc = document.getElementById('sessCode');
+      if (sc) sc.textContent = session;
+    }
     return;
   }
+
   if (s.t === 'ended') {
     setDark(false);
     app.innerHTML =
-      '<div class="card" style="margin:auto;text-align:center;padding:28px 20px">' +
-        '<div style="font-size:44px;margin-bottom:8px">&#128075;</div>' +
-        '<h2>Session ended</h2>' +
-        '<div class="sub" style="margin-top:6px">The host closed this quiz session.</div>' +
+      '<div style="margin:auto;text-align:center;padding:24px 0">' +
+        '<h1>Session ended</h1>' +
+        '<div class="sub" style="margin-top:8px">The host closed this quiz session.</div>' +
       '</div>';
     return;
   }
+
   if (s.t === 'lobby') {
     setDark(false);
+    if (s.quiz) currentQuizTitle = s.quiz;
     app.innerHTML =
-      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">' +
-        '<span style="font-weight:800;font-size:18px;color:var(--navy)">Sagot</span>' +
+      '<div class="top-bar">' +
         '<span class="chip"><span class="dot"></span>Connected</span>' +
+        '<span style="font-size:13px;font-weight:700;color:var(--muted)">' + (s.players || 1) + ' player' + ((s.players || 1) === 1 ? '' : 's') + '</span>' +
       '</div>' +
-      '<div class="card" style="text-align:center;padding:28px 20px">' +
-        '<div style="width:68px;height:68px;border-radius:50%;background:var(--cream);margin:0 auto 12px;display:flex;align-items:center;justify-content:center;font-size:32px">&#127881;</div>' +
-        '<div class="sub" style="font-weight:700;color:var(--green-dark)">YOU\'RE IN!</div>' +
-        '<h1 style="margin-top:4px">' + s.nick + '</h1>' +
-        '<div class="sub" style="margin-top:8px">See your name on the host\'s screen? Get ready!</div>' +
+      '<div style="text-align:center;margin:28px 0 20px">' +
+        '<div><img class="logo-img" src="/logo.png" alt="Sagot"></div>' +
+        '<h1>You\u2019re in, ' + (s.nick || nick) + '!</h1>' +
+        '<div class="sub" style="margin-top:8px">Waiting for the host to start <b>' + (s.quiz || 'the quiz') + '</b>\u2026</div>' +
       '</div>' +
-      '<div class="card" style="margin-top:12px;display:flex;justify-content:space-between;align-items:center">' +
-        '<div><div style="font-weight:700">' + (s.quiz || 'Live Quiz') + '</div><div class="sub">Waiting for host to start\u2026</div></div>' +
-        '<div style="background:var(--light-blue);color:var(--navy);font-weight:800;padding:8px 14px;border-radius:14px">' + s.players + ' in</div>' +
+      '<div class="card" style="text-align:center;margin-top:auto">' +
+        '<div style="font-size:14px;font-weight:700;color:var(--navy)">Keep this screen open</div>' +
+        '<div class="sub" style="font-size:13px;margin-top:4px">Questions will appear here automatically.</div>' +
       '</div>';
     return;
   }
+
   if (s.t === 'question') {
     setDark(true);
+    var sec = Math.max(0, Math.ceil((s.remainingMs || 0) / 1000));
+    var pct = s.limitSec > 0 ? Math.max(0, Math.min(100, ((s.remainingMs || 0) / (s.limitSec * 1000)) * 100)) : 0;
     var letters = ['A', 'B', 'C', 'D'];
-    var sec = Math.ceil((s.remainingMs || 0) / 1000);
-    var pct = Math.max(0, Math.min(100, ((s.remainingMs || 0) / ((s.limitSec || 20) * 1000)) * 100));
-    var btns = '';
-    for (var i = 0; i < s.choices.length; i++) {
-      var cls = 'choice';
-      if (s.choice >= 0) cls += (s.choice === i) ? ' picked' : ' dim';
-      var dis = (s.choice >= 0) ? ' disabled' : '';
-      btns += '<button class="' + cls + '"' + dis + ' onclick="answer(' + s.index + ',' + i + ')">' +
-              '<span class="badge b' + i + '">' + letters[i] + '</span><span>' + s.choices[i] + '</span></button>';
+    var choices = s.choices || [];
+    var picked = typeof s.choice === 'number' && s.choice >= 0;
+
+    var key = 'q_' + s.index + '_' + s.choice;
+    if (key === lastKey) {
+      var tc = document.getElementById('timerCircle');
+      var pf = document.getElementById('progFill');
+      if (tc) tc.textContent = sec;
+      if (pf) pf.style.width = pct + '%';
+      return;
     }
-    var statusHtml = (s.choice >= 0)
-      ? '<div style="margin-top:16px;text-align:center;background:rgba(255,255,255,0.1);padding:12px;border-radius:14px;font-weight:700;color:#FFE59E">&#10003; Answer locked in! Waiting for others\u2026</div>'
-      : '';
+    lastKey = key;
+
+    var btns = '';
+    for (var i = 0; i < choices.length; i++) {
+      var cls = 'choice';
+      if (picked) cls += (i === s.choice ? ' picked' : ' dim');
+      btns +=
+        '<button class="' + cls + '" ' + (picked ? 'disabled' : 'onclick="sendAnswer(' + s.index + ',' + i + ')"') + '>' +
+          '<span class="badge b' + i + '">' + (letters[i] || '') + '</span>' +
+          '<span>' + choices[i] + '</span>' +
+        '</button>';
+    }
+
     app.innerHTML =
       '<div class="top-bar">' +
-        '<span style="color:#BFD3F5;font-weight:700">Question ' + (s.index + 1) + ' of ' + s.total + '</span>' +
-        '<span class="chip dark-chip">' + s.limitSec + ' sec</span>' +
+        '<span style="color:#E2ECFF;font-weight:700;font-size:14px">Question ' + (s.index + 1) + ' of ' + s.total + '</span>' +
+        '<span class="chip dark-chip" style="font-size:12px;padding:6px 14px">' + (picked ? 'Answer locked' : 'Live') + '</span>' +
       '</div>' +
       '<div class="timer-row">' +
-        '<div class="timer-circle">' + sec + '</div>' +
-        '<div style="flex:1"><div class="sub" style="font-size:13px">Seconds left</div><div class="prog-track"><div class="prog-fill" style="width:' + pct + '%"></div></div></div>' +
+        '<div id="timerCircle" class="timer-circle">' + sec + '</div>' +
+        '<div style="flex:1">' +
+          '<div style="font-size:12px;font-weight:700;color:#BFD3F5;letter-spacing:0.5px">' + (picked ? 'WAITING FOR OTHERS\u2026' : 'TIME REMAINING') + '</div>' +
+          '<div class="prog-track"><div id="progFill" class="prog-fill" style="width:' + pct + '%"></div></div>' +
+        '</div>' +
       '</div>' +
-      '<div class="q-text">' + s.text + '</div>' +
-      '<div class="choices">' + btns + '</div>' +
-      statusHtml;
+      '<div class="q-text">' + (s.text || '') + '</div>' +
+      '<div class="choices">' + btns + '</div>';
     return;
   }
+
   if (s.t === 'closed') {
-    setDark(false);
-    var icon = s.timedOut ? '&#9200;' : (s.correct ? '&#9989;' : '&#10060;');
-    var title = s.timedOut ? "Time's up!" : (s.correct ? 'Correct!' : 'Not quite');
-    var bg = s.correct ? 'var(--mint)' : 'var(--red-bg)';
-    var fg = s.correct ? 'var(--green-dark)' : 'var(--red)';
+    lastKey = '';
+    setDark(true);
+    var letters = ['A', 'B', 'C', 'D'];
+    var choices = s.choices || [];
+    var pillText = s.timedOut ? 'No answer' : 'Answer received';
+    var title = s.timedOut ? 'Time\u2019s up' : (s.correct ? 'Correct!' : 'Not quite');
+    var choseText = s.timedOut
+      ? 'No answer was submitted before the timer ended.'
+      : 'You chose ' + (letters[s.choice] || '') + ' \u00B7 ' + (choices[s.choice] || '');
+    var correctLetter = letters[s.correctIndex] || '';
+    var correctText = choices[s.correctIndex] || '';
+    var ptsLine = s.correct
+      ? '+' + (s.points || 0).toLocaleString() + ' points this question'
+      : '+0 points this question';
+    var scoreNote = s.correct
+      ? 'Your points were added to your total.'
+      : 'Your score is unchanged.';
+
     app.innerHTML =
-      '<div style="margin-bottom:14px"><span style="font-weight:800;font-size:18px;color:var(--navy)">Question ' + (s.index + 1) + ' of ' + s.total + '</span></div>' +
-      '<div class="card" style="text-align:center;background:' + bg + ';border-color:transparent;padding:26px 18px">' +
-        '<div style="font-size:48px">' + icon + '</div>' +
-        '<h1 style="color:' + fg + ';margin-top:6px">' + title + '</h1>' +
-        '<div style="font-weight:800;font-size:18px;color:' + fg + ';margin-top:4px">+' + s.points + ' pts</div>' +
+      '<div class="top-bar">' +
+        '<span style="color:#E2ECFF;font-weight:700;font-size:14px">Question ' + (s.index + 1) + ' of ' + s.total + '</span>' +
+        '<span class="chip dark-chip" style="font-size:12px;padding:6px 14px">' + pillText + '</span>' +
       '</div>' +
-      '<div class="card" style="margin-top:12px">' +
-        '<div class="stat-grid" style="margin-top:0">' +
-          '<div class="stat-box"><div class="stat-val">' + s.score + '</div><div class="stat-lbl">Total score</div></div>' +
-          '<div class="stat-box"><div class="stat-val">#' + s.place + ' <span style="font-size:14px;color:var(--muted)">/ ' + s.players + '</span></div><div class="stat-lbl">Current rank</div></div>' +
+
+      '<div style="text-align:center;margin:46px 0 28px;padding:0 12px">' +
+        '<h1 style="font-size:34px;font-weight:800;color:#FFFFFF;letter-spacing:-0.4px">' + title + '</h1>' +
+        '<div style="color:#C8D8F5;font-size:15px;font-weight:500;line-height:1.4;margin-top:8px">' + choseText + '</div>' +
+      '</div>' +
+
+      '<div class="card" style="background:#FFFFFF;border-radius:20px;padding:18px 20px;border:none;box-shadow:0 8px 24px rgba(0,0,0,0.16)">' +
+        '<div style="font-size:11px;font-weight:800;color:#64748B;letter-spacing:0.8px">CORRECT ANSWER</div>' +
+        '<div style="font-size:20px;font-weight:800;color:#1B3264;margin-top:6px">' + correctLetter + ' \u00B7 ' + correctText + '</div>' +
+        '<div style="font-size:13px;font-weight:600;color:#64748B;margin-top:8px">' + ptsLine + '</div>' +
+      '</div>' +
+
+      '<div style="text-align:center;color:#C8D8F5;font-size:13px;margin:18px 0 14px">' + scoreNote + '</div>' +
+
+      '<div style="display:flex;flex-direction:column;gap:10px">' +
+        '<div style="background:rgba(255,255,255,0.12);border-radius:999px;padding:13px 20px;display:flex;align-items:center;justify-content:space-between">' +
+          '<div style="display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px;color:#FFFFFF">' +
+            '<span style="font-size:18px">&#127942;</span><span>Your place</span>' +
+          '</div>' +
+          '<span style="font-weight:800;font-size:16px;color:#FFFFFF">' + ordinal(s.place) + ' of ' + s.players + '</span>' +
+        '</div>' +
+        '<div style="background:rgba(255,255,255,0.12);border-radius:999px;padding:13px 20px;display:flex;align-items:center;justify-content:space-between">' +
+          '<div style="display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px;color:#FFFFFF">' +
+            '<span style="font-size:18px">&#11088;</span><span>Total score</span>' +
+          '</div>' +
+          '<span style="font-weight:800;font-size:16px;color:#FFFFFF">' + (s.score || 0).toLocaleString() + '</span>' +
         '</div>' +
       '</div>' +
-      '<div class="sub" style="text-align:center;margin-top:16px">Look at the host\'s screen for the leaderboard\u2026</div>';
+
+      '<div style="text-align:center;color:#E2ECFF;font-size:14px;font-weight:600;margin-top:20px">&#10035; Waiting for the next question\u2026</div>' +
+      '<div style="text-align:center;color:#A5BCE4;font-size:12px;line-height:1.4;margin-top:auto;padding-top:16px">The next question starts when the host is ready.</div>';
     return;
   }
+
   if (s.t === 'final') {
-    setDark(false);
-    var medals = ['&#129351;', '&#129352;', '&#129353;'];
-    var topHtml = '';
-    if (s.top && s.top.length) {
-      topHtml = '<div class="card" style="margin-top:12px"><div style="font-size:12px;font-weight:800;color:var(--muted);margin-bottom:6px">TOP PLAYERS</div>';
-      for (var j = 0; j < s.top.length; j++) {
-        topHtml += '<div class="podium-row">' +
-          '<span style="font-size:22px;width:32px">' + (medals[j] || (j + 1) + '.') + '</span>' +
-          '<span style="font-weight:700;flex:1">' + s.top[j].nick + '</span>' +
-          '<span style="font-weight:800">' + s.top[j].score + '</span>' +
-        '</div>';
-      }
-      topHtml += '</div>';
+    var modalEl = document.getElementById('appModal');
+    if (lastKey === 'final' && modalEl) {
+      return;
     }
+    lastKey = 'final';
+    setDark(false);
+    var playerNick = s.nick || nick || 'Player';
+    var quizName = s.quiz || currentQuizTitle || 'Sagot Live Quiz';
+    var placeStr = ordinal(s.place || 1);
+    var totalPlayers = s.players || 1;
+    var finalPts = (s.score || 0).toLocaleString();
+
     app.innerHTML =
-      '<div style="text-align:center;margin-top:10px">' +
-        '<div style="font-size:64px">&#127942;</div>' +
-        '<h1>Quiz complete!</h1>' +
-        '<div class="sub" style="margin-top:4px">You finished <b>#' + s.place + ' of ' + s.players + '</b></div>' +
-      '</div>' +
-      '<div class="card" style="margin-top:16px">' +
-        '<div class="stat-grid" style="margin-top:0">' +
-          '<div class="stat-box"><div class="stat-val">' + s.score + '</div><div class="stat-lbl">Final points</div></div>' +
-          '<div class="stat-box"><div class="stat-val">' + s.correct + ' / ' + s.totalQuestions + '</div><div class="stat-lbl">Correct answers</div></div>' +
+      '<div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px">' +
+        '<div style="padding-top:6px">' +
+          '<div style="font-size:13px;font-weight:600;color:#64748B">' + quizName + '</div>' +
+          '<h1 style="font-size:28px;font-weight:800;color:#1A1E36;margin-top:4px">Quiz complete</h1>' +
         '</div>' +
+        '<svg width="62" height="62" viewBox="0 0 64 64" fill="none">' +
+          '<line x1="12" y1="37" x2="21" y2="9" stroke="#FBBF24" stroke-width="5.5" stroke-linecap="round"/>' +
+          '<line x1="18" y1="42" x2="40" y2="15" stroke="#FBBF24" stroke-width="5.5" stroke-linecap="round"/>' +
+          '<line x1="22" y1="50" x2="54" y2="33" stroke="#FBBF24" stroke-width="5.5" stroke-linecap="round"/>' +
+          '<line x1="22" y1="58" x2="59" y2="56" stroke="#FBBF24" stroke-width="5.5" stroke-linecap="round"/>' +
+        '</svg>' +
       '</div>' +
-      topHtml;
+
+      '<div style="background:#20376A;border-radius:24px;padding:22px 20px;text-align:center;color:#FFFFFF;box-shadow:0 8px 24px rgba(32,55,106,0.22)">' +
+        '<img src="/trophy.png" alt="Trophy" style="width:112px;height:112px;object-fit:contain;display:block;margin:0 auto 8px">' +
+        '<div style="font-size:15px;font-weight:600">' + playerNick + ', you finished</div>' +
+        '<div style="font-size:52px;font-weight:900;color:#FFB800;line-height:1.05;margin:2px 0">' + placeStr + '</div>' +
+        '<div style="font-size:14px;color:#D6E2F8">of ' + totalPlayers + ' players</div>' +
+        '<div style="height:1px;background:rgba(255,255,255,0.22);margin:16px 0 14px"></div>' +
+        '<div style="font-size:22px;font-weight:800">' + finalPts + ' points</div>' +
+      '</div>' +
+
+      '<div style="display:flex;flex-direction:column;gap:12px;margin-top:18px">' +
+        '<button type="button" onclick="openAppModal(\'Download the Sagot app\', \'Hosting your own quizzes, creating questions, and exporting CSV results require the Sagot Android app.\')" ' +
+          'style="width:100%;text-align:left;cursor:pointer;background:#FFFFFF;border:1.2px solid #CBD5E1;border-radius:999px;padding:12px 14px;display:flex;align-items:center;gap:12px">' +
+          '<div style="width:40px;height:40px;border-radius:50%;background:#FFB800;display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0">&#128423;</div>' +
+          '<div style="flex:1">' +
+            '<div style="font-size:15px;font-weight:700;color:#1A1E36">Host your own quiz</div>' +
+            '<div style="font-size:12px;color:#64748B">Great for reports and presentations</div>' +
+          '</div>' +
+          '<span style="color:#20376A;font-size:18px;font-weight:700">&#8250;</span>' +
+        '</button>' +
+
+        '<button type="button" onclick="openAppModal(\'Download the Sagot app\', \'Sending your score via SMS and saving your quiz history require the Sagot Android app.\')" ' +
+          'style="width:100%;text-align:left;cursor:pointer;background:#FFFFFF;border:1.5px dashed #CBD5E1;border-radius:999px;padding:12px 14px;display:flex;align-items:center;gap:12px">' +
+          '<div style="width:40px;height:40px;border-radius:50%;background:#EEF2FF;display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0">&#128172;</div>' +
+          '<div style="flex:1">' +
+            '<div style="font-size:15px;font-weight:700;color:#1A1E36">Get my score by SMS</div>' +
+            '<div style="font-size:12px;color:#64748B">Optional \u00B7 uses carrier SMS, not mobile data</div>' +
+          '</div>' +
+          '<span style="color:#20376A;font-size:18px;font-weight:700">&#8250;</span>' +
+        '</button>' +
+      '</div>' +
+
+      '<button type="button" onclick="backToHome()" ' +
+        'style="width:100%;height:50px;border:none;border-radius:14px;background:#3366A8;color:#FFFFFF;font-size:16px;font-weight:700;cursor:pointer;margin-top:auto">Back to home</button>' +
+
+      '<div id="appModal" style="display:none;position:fixed;inset:0;background:rgba(16,32,66,0.55);z-index:50;align-items:center;justify-content:center;padding:20px">' +
+        '<div style="background:#FFFFFF;border-radius:24px;padding:22px 20px;max-width:360px;width:100%;text-align:center;box-shadow:0 16px 40px rgba(0,0,0,0.22)">' +
+          '<img class="logo-img" src="/logo.png" alt="Sagot" style="width:104px;margin:0 auto 8px">' +
+          '<h2 id="modalTitle" style="font-size:21px;font-weight:800;color:#1A1E36">Download the Sagot app</h2>' +
+          '<div id="modalDesc" class="sub" style="margin-top:8px;font-size:14px;line-height:1.45">Install the Sagot Android app to host quizzes and unlock all features.</div>' +
+          '<a href="/sagot.apk" download="sagot.apk" style="display:flex;align-items:center;justify-content:center;width:100%;height:48px;border-radius:14px;background:#3366A8;color:#FFFFFF;font-size:15px;font-weight:700;text-decoration:none;margin-top:18px">Download Sagot App (APK)</a>' +
+          '<button type="button" onclick="closeAppModal()" style="width:100%;height:44px;border:none;border-radius:14px;background:#EEF2F6;color:#1A1E36;font-size:14px;font-weight:700;cursor:pointer;margin-top:8px">Close</button>' +
+        '</div>' +
+      '</div>';
+    return;
   }
 }
 
 function poll() {
   fetch('/api/state?nick=' + encodeURIComponent(nick) + '&token=' + encodeURIComponent(token))
     .then(function(r) { return r.json(); })
-    .then(renderState)
+    .then(function(s) { render(s); })
     .catch(function() {});
 }
-poll();
+
+if (nick && token) {
+  join();
+} else {
+  poll();
+}
 setInterval(poll, 700);
 </script>
 </body>
 </html>
-        """.trimIndent()
+""".trimIndent()
     }
 }
