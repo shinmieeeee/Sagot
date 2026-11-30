@@ -22,7 +22,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,9 +45,10 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -64,6 +67,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -78,8 +82,14 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.sagot.quiz.AppViewModel
+import com.sagot.quiz.R
 import com.sagot.quiz.net.NetUtil
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
 
 // ====================================================================== scan QR (camera)
@@ -360,12 +370,198 @@ private fun analyze(proxy: ImageProxy, scanner: BarcodeScanner, onCode: (String)
         .addOnCompleteListener { proxy.close() }
 }
 
-// ====================================================================== nickname
+// ====================================================================== nickname & connecting
 
 @Composable
 fun NicknameScreen(vm: AppViewModel) {
+    val ctx = LocalContext.current
     val target = vm.joinTarget ?: return
     var nick by remember { mutableStateOf(vm.nickname) }
+    var fetchedQuizTitle by remember(target.host, target.port, target.session) {
+        mutableStateOf(target.quiz)
+    }
+
+    // Bind HTTP fetch to Wi-Fi so it resolves the real quiz title even without internet
+    LaunchedEffect(target.host, target.port, target.session) {
+        if (fetchedQuizTitle.isBlank()) {
+            val title = withContext(Dispatchers.IO) {
+                try {
+                    val url = URL("http://${target.host}:${target.port}/api/state")
+                    val wifi = NetUtil.wifiNetwork(ctx)
+                    val conn = ((wifi?.openConnection(url) ?: url.openConnection()) as HttpURLConnection).apply {
+                        connectTimeout = 2500
+                        readTimeout = 2500
+                    }
+                    conn.inputStream.bufferedReader().use { reader ->
+                        val json = JSONObject(reader.readText())
+                        json.optString("quiz", "")
+                    }
+                } catch (_: Exception) {
+                    ""
+                }
+            }
+            if (title.isNotBlank()) {
+                fetchedQuizTitle = title
+            }
+        }
+    }
+
+    val displayQuizTitle = fetchedQuizTitle.ifBlank { "Session ${target.session}" }
+
+    // While connecting to the host, display the dedicated "Joining the quiz..." screen
+    if (vm.joining) {
+        val inkDark = Color(0xFF1A1E36)
+        val mutedSlate = Color(0xFF64748B)
+        val buttonBlue = Color(0xFF3366A8)
+
+        LightScreen(
+            title = "",
+            onBack = { vm.back() },
+            bottom = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFFDCE8F5)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Connecting...",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = mutedSlate
+                    )
+                }
+            }
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.sagot_logo),
+                    contentDescription = "Sagot",
+                    modifier = Modifier.height(64.dp)
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Joining the quiz...",
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = inkDark,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Connecting to the host. Keep this screen open while we save your place.",
+                    fontSize = 14.sp,
+                    color = mutedSlate,
+                    lineHeight = 20.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.White)
+                    .border(1.dp, C.Border, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE6EEF9)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wifi,
+                        contentDescription = null,
+                        tint = inkDark,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "QUIZ",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = inkDark
+                    )
+                    Text(
+                        text = displayQuizTitle,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = inkDark
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color.White)
+                    .border(1.dp, C.Border, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Host address", color = mutedSlate, fontSize = 14.sp)
+                    Text(
+                        text = "${target.host} : ${target.port}",
+                        color = inkDark,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFEEF2F6)))
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Session", color = mutedSlate, fontSize = 14.sp)
+                    Text(target.session, color = inkDark, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            LinearProgressIndicator(
+                progress = { 0.38f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(CircleShape),
+                color = buttonBlue,
+                trackColor = Color(0xFFDCE6F5)
+            )
+
+            Spacer(Modifier.height(18.dp))
+
+            Text(
+                text = "Joining as ${nick.trim()}",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = inkDark
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "This usually takes a few seconds. Your phone must stay on the host's Wi-Fi.",
+                fontSize = 13.sp,
+                color = mutedSlate,
+                lineHeight = 18.sp
+            )
+        }
+        return
+    }
 
     val errorText = when (vm.joinError) {
         null -> null
@@ -382,14 +578,36 @@ fun NicknameScreen(vm: AppViewModel) {
         onBack = { vm.back() },
         bottom = {
             BigButton(
-                if (vm.joining) "Connecting…" else "Join quiz",
+                "Join quiz",
                 onClick = { vm.join(nick) },
                 enabled = nick.isNotBlank() && !vm.joining
             )
         }
     ) {
-        Text("Almost in.", fontSize = 36.sp, fontWeight = FontWeight.ExtraBold, color = C.Ink)
-        Text("You are joining a session on the host's network.", color = C.Muted, fontSize = 15.sp)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.sagot_logo),
+                contentDescription = "Sagot",
+                modifier = Modifier.height(64.dp)
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Almost in.",
+                fontSize = 36.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = C.Ink,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = "You are joining a session on the host's network.",
+                color = C.Muted,
+                fontSize = 15.sp,
+                textAlign = TextAlign.Center
+            )
+        }
         Spacer(Modifier.height(16.dp))
 
         AppCard {
@@ -401,7 +619,7 @@ fun NicknameScreen(vm: AppViewModel) {
                 Column {
                     Text("QUIZ", color = C.Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        target.quiz.ifBlank { "Session ${target.session}" },
+                        displayQuizTitle,
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp,
                         color = C.Ink
@@ -436,14 +654,6 @@ fun NicknameScreen(vm: AppViewModel) {
                 color = C.Muted,
                 fontSize = 13.sp
             )
-        }
-        if (vm.joining) {
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp)
-                Spacer(Modifier.width(10.dp))
-                Text("Connecting to the host…", color = C.Muted)
-            }
         }
     }
 }
