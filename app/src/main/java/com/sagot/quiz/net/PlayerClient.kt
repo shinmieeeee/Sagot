@@ -59,6 +59,7 @@ class PlayerClient(context: Context) {
     data class Ui(
         val phase: Phase = Phase.IDLE,
         val link: Link = Link.CONNECTED,
+        val hostAddress: String = "",
         val quiz: String = "",
         val session: String = "",
         val nick: String = "",
@@ -98,7 +99,11 @@ class PlayerClient(context: Context) {
             target = Triple(host, port, session)
             this@PlayerClient.nick = nick
             token = ""
-            state.value = Ui()
+            state.value = Ui(
+                hostAddress = "$host:$port",
+                session = session,
+                nick = nick
+            )
             bindWifi()
             open()
         }
