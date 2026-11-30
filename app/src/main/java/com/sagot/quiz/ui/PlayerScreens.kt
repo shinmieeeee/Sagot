@@ -1,6 +1,9 @@
 package com.sagot.quiz.ui
 
 import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,10 +22,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -33,13 +37,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sagot.quiz.AppViewModel
+import com.sagot.quiz.R
 import com.sagot.quiz.Screen
 import com.sagot.quiz.net.PlayerClient
 import kotlin.math.ceil
@@ -50,13 +62,16 @@ fun PlayerFlow(vm: AppViewModel) {
     KeepScreenOn()
     Box(Modifier.fillMaxSize()) {
         when (ui.phase) {
-            PlayerClient.Phase.IDLE, PlayerClient.Phase.LOBBY -> WaitingScreen(vm, ui)
+            PlayerClient.Phase.IDLE -> JoiningQuizScreen(vm, ui)
+            PlayerClient.Phase.LOBBY -> WaitingScreen(vm, ui)
             PlayerClient.Phase.QUESTION -> PlayerQuestionScreen(vm, ui)
             PlayerClient.Phase.ANSWERED -> FeedbackScreen(ui)
             PlayerClient.Phase.FINAL -> FinalResultScreen(vm, ui)
             PlayerClient.Phase.ENDED -> EndedScreen(vm)
         }
-        ConnectionBanner(vm, ui)
+        if (ui.phase != PlayerClient.Phase.IDLE) {
+            ConnectionBanner(vm, ui)
+        }
     }
 }
 
@@ -95,6 +110,149 @@ private fun ConnectionBanner(vm: AppViewModel, ui: PlayerClient.Ui) {
                 }
             }
         }
+    }
+}
+
+// ====================================================================== joining transition
+
+@Composable
+fun JoiningQuizScreen(vm: AppViewModel, ui: PlayerClient.Ui) {
+    val inkDark = Color(0xFF1A1E36)
+    val mutedSlate = Color(0xFF64748B)
+    val buttonBlue = Color(0xFF3366A8)
+
+    LightScreen(
+        title = "",
+        onBack = { vm.leavePlayer() },
+        bottom = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFFDCE8F5)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Connecting...",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = mutedSlate
+                )
+            }
+        }
+    ) {
+        Text(
+            text = "Joining the quiz...",
+            fontSize = 30.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = inkDark
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Connecting to the host. Keep this screen open while we save your place.",
+            fontSize = 14.sp,
+            color = mutedSlate,
+            lineHeight = 20.sp
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color.White)
+                .border(1.dp, C.Border, RoundedCornerShape(18.dp))
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFE6EEF9)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Wifi,
+                    contentDescription = null,
+                    tint = inkDark,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = "QUIZ",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = inkDark
+                )
+                Text(
+                    text = ui.quiz.ifBlank { "Sagot Live Quiz" },
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = inkDark
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color.White)
+                .border(1.dp, C.Border, RoundedCornerShape(18.dp))
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Host address", color = mutedSlate, fontSize = 14.sp)
+                Text(
+                    text = ui.hostAddress.replace(":", " : "),
+                    color = inkDark,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFEEF2F6)))
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Session", color = mutedSlate, fontSize = 14.sp)
+                Text(ui.session, color = inkDark, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+
+        LinearProgressIndicator(
+            progress = { 0.38f },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(7.dp)
+                .clip(CircleShape),
+            color = buttonBlue,
+            trackColor = Color(0xFFDCE6F5)
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        Text(
+            text = "Joining as ${ui.nick}",
+            fontSize = 16.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = inkDark
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "This usually takes a few seconds. Your phone must stay on the host's Wi-Fi.",
+            fontSize = 13.sp,
+            color = mutedSlate,
+            lineHeight = 18.sp
+        )
     }
 }
 
@@ -334,56 +492,84 @@ fun FinalResultScreen(vm: AppViewModel, ui: PlayerClient.Ui) {
             BigButton("Back to home", onClick = { vm.leavePlayer() })
         }
     ) {
-        Text(ui.quiz, color = C.Muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        Text("Quiz complete", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, color = C.Ink)
-        Spacer(Modifier.height(14.dp))
-
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(C.Navy).padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
         ) {
-            Text("🏆", fontSize = 72.sp)
-            Text("${ui.nick}, you finished", color = Color(0xFFBFD3F5), fontWeight = FontWeight.SemiBold)
-            Text(ordinal(f.place), color = C.Yellow, fontSize = 76.sp, fontWeight = FontWeight.ExtraBold)
-            Text("of ${f.players} players", color = Color(0xFFBFD3F5))
-            Spacer(Modifier.height(12.dp))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.2f)))
-            Spacer(Modifier.height(12.dp))
-            Text("${fmt(f.score)} points", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
-            Text("${f.correct} of ${f.totalQuestions} correct", color = Color(0xFFBFD3F5), fontSize = 14.sp)
-        }
-
-        if (f.top.isNotEmpty()) {
-            Spacer(Modifier.height(14.dp))
-            AppCard {
-                Text("Top players", fontWeight = FontWeight.Bold, color = C.Ink)
-                Spacer(Modifier.height(8.dp))
-                f.top.forEachIndexed { i, (name, score) ->
-                    Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(listOf("🥇", "🥈", "🥉").getOrElse(i) { "${i + 1}." }, fontSize = 20.sp, modifier = Modifier.width(36.dp))
-                        Text(name, fontWeight = FontWeight.SemiBold, color = C.Ink, modifier = Modifier.weight(1f))
-                        Text(fmt(score), fontWeight = FontWeight.Bold, color = C.Ink)
-                    }
+            Column(modifier = Modifier.weight(1f).padding(top = 6.dp)) {
+                Text(ui.quiz, color = C.Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Text("Quiz complete", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = C.Ink)
+            }
+            Canvas(modifier = Modifier.size(62.dp)) {
+                val rayColor = Color(0xFFFBBF24)
+                val stroke = 5.5.dp.toPx()
+                val rays = listOf(
+                    Offset(0.18f, 0.58f) to Offset(0.32f, 0.14f),
+                    Offset(0.28f, 0.66f) to Offset(0.62f, 0.24f),
+                    Offset(0.34f, 0.78f) to Offset(0.84f, 0.52f),
+                    Offset(0.34f, 0.90f) to Offset(0.92f, 0.88f)
+                )
+                rays.forEach { (start, end) ->
+                    drawLine(
+                        color = rayColor,
+                        start = Offset(size.width * start.x, size.height * start.y),
+                        end = Offset(size.width * end.x, size.height * end.y),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round
+                    )
                 }
             }
         }
 
         Spacer(Modifier.height(14.dp))
+
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color(0xFF20376A)).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.sagot_trophy),
+                contentDescription = "Trophy",
+                modifier = Modifier.size(116.dp)
+            )
+            Spacer(Modifier.height(10.dp))
+            Text("${ui.nick}, you finished", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                ordinal(f.place),
+                color = C.Yellow,
+                fontSize = 54.sp,
+                fontWeight = FontWeight.Black,
+                lineHeight = 58.sp
+            )
+            Text("of ${f.players} players", color = Color(0xFFD6E2F8), fontSize = 14.sp)
+            Spacer(Modifier.height(16.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.22f)))
+            Spacer(Modifier.height(14.dp))
+            Text("${fmt(f.score)} points", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+        }
+
+        Spacer(Modifier.height(18.dp))
+
         ActionRow(
             title = "Host your own quiz",
             sub = "Great for reports and presentations",
             onClick = { vm.leavePlayer(Screen.MyQuizzes) }
         )
-        Spacer(Modifier.height(10.dp))
-        ActionRow(
-            title = "Share my score",
-            sub = "Send your result to a friend or teacher",
+
+        Spacer(Modifier.height(12.dp))
+
+        SmsActionRow(
+            title = "Get my score by SMS",
+            sub = "Optional · uses carrier SMS, not mobile data",
             onClick = {
-                val text = "I finished ${ordinal(f.place)} of ${f.players} in \"${ui.quiz}\" on Sagot with ${fmt(f.score)} points!"
-                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-                ctx.startActivity(Intent.createChooser(send, "Share my score"))
-            },
-            icon = Icons.Filled.Share
+                val text = "Sagot Quiz (${ui.quiz}): ${ui.nick} finished ${ordinal(f.place)} of ${f.players} with ${fmt(f.score)} points!"
+                val smsIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")).apply {
+                    putExtra("sms_body", text)
+                }
+                ctx.startActivity(Intent.createChooser(smsIntent, "Get my score by SMS"))
+            }
         )
         Spacer(Modifier.height(12.dp))
     }
@@ -396,21 +582,57 @@ private fun ActionRow(
     onClick: () -> Unit,
     icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Filled.Dns
 ) {
-    val shape = RoundedCornerShape(22.dp)
     Row(
-        Modifier.fillMaxWidth().clip(shape).background(Color.White).border(1.5.dp, C.Border, shape)
-            .clickable(onClick = onClick).padding(16.dp),
+        Modifier.fillMaxWidth().clip(CircleShape).background(Color.White).border(1.2.dp, C.Border, CircleShape)
+            .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(44.dp).clip(CircleShape).background(C.Yellow), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = C.Ink)
+        Box(Modifier.size(40.dp).clip(CircleShape).background(C.Yellow), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = C.Ink, modifier = Modifier.size(20.dp))
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = C.Ink)
-            Text(sub, color = C.Muted, fontSize = 13.sp)
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = C.Ink)
+            Text(sub, color = C.Muted, fontSize = 12.sp)
         }
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = C.Ink)
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color(0xFF20376A))
+    }
+}
+
+@Composable
+private fun SmsActionRow(
+    title: String,
+    sub: String,
+    onClick: () -> Unit
+) {
+    val dashStroke = Stroke(
+        width = 3f,
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+    )
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(CircleShape)
+            .background(Color.White)
+            .clickable(onClick = onClick)
+            .drawBehind {
+                drawRoundRect(
+                    color = Color(0xFFCBD5E1),
+                    style = dashStroke,
+                    cornerRadius = CornerRadius(size.height / 2f, size.height / 2f)
+                )
+            }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xFFEEF2FF)), contentAlignment = Alignment.Center) {
+            Icon(Icons.AutoMirrored.Rounded.Chat, null, tint = Color(0xFF4338CA), modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = C.Ink)
+            Text(sub, color = C.Muted, fontSize = 12.sp)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Color(0xFF20376A))
     }
 }
 
